@@ -1,0 +1,3 @@
+    - Implement version comparison logic (Installed vs Vulnerable)
+    - Create a central reporter to generate structured scan_report.json
+    - Add scan metadata (Host info OS version, Timestamp)

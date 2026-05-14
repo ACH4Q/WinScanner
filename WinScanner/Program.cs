@@ -1,0 +1,327 @@
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using WinScanner.Models;
+
+namespace WinScanner
+{
+    internal static class Program
+    {
+        public const string Version = "0.2.0";
+        public const string SchemaVersion = "0.1";
+        private static int Main(string[] args)
+        {
+            try
+            {
+                var opts = CliOptions.Parse(args);
+
+                if (opts.ShowHelp)
+                {
+                    CliOptions.PrintHelp(Console.Out);
+                    return 0;
+                }
+
+                if (opts.ShowVersion)
+                {
+                    Console.Out.WriteLine($"WinScanner {Version}");
+                    return 0;
+                }
+
+                return opts.Command switch
+                {
+                    "scan" => ScanRunner.Run(opts),
+                    _ => UsageError($"Unknown command: '{opts.Command}'"),
+                };
+            }
+            catch (CliUsageException ex)
+            {
+                return UsageError(ex.Message);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[!] Unexpected error: {ex.Message}");
+                if (Environment.GetEnvironmentVariable("WINSCANNER_DEBUG") == "1")
+                {
+                    Console.Error.WriteLine(ex);
+                }
+                return 1;
+            }
+        }
+
+        private static int UsageError(string message)
+        {
+            Console.Error.WriteLine($"[!] {message}");
+            Console.Error.WriteLine();
+            CliOptions.PrintHelp(Console.Error);
+            return 2;
+        }
+    }
+
+    internal sealed class CliUsageException : Exception
+    {
+        public CliUsageException(string message) : base(message) { }
+    }
+
+    internal sealed class CliOptions
+    {
+        public string Command { get; private set; } = "scan";
+        public string? OutputPath { get; private set; }
+        public string Format { get; private set; } = "json";
+        public string? VulnsPath { get; private set; }
+        public bool Verbose { get; private set; }
+        public bool Quiet { get; private set; }
+        public bool ShowHelp { get; private set; }
+        public bool ShowVersion { get; private set; }
+
+        public static CliOptions Parse(string[] args)
+        {
+            var opt = new CliOptions();
+            int i = 0;
+
+            if (args.Length > 0 && !args[0].StartsWith("-", StringComparison.Ordinal))
+            {
+                opt.Command = args[0];
+                i = 1;
+            }
+
+            for (; i < args.Length; i++)
+            {
+                string a = args[i];
+                switch (a)
+                {
+                    case "-h":
+                    case "--help":
+                        opt.ShowHelp = true;
+                        break;
+                    case "--version":
+                        opt.ShowVersion = true;
+                        break;
+                    case "-v":
+                    case "--verbose":
+                        opt.Verbose = true;
+                        break;
+                    case "--quiet":
+                        opt.Quiet = true;
+                        break;
+                    case "-o":
+                    case "--output":
+                        opt.OutputPath = RequireValue(args, ++i, a);
+                        break;
+                    case "--format":
+                        opt.Format = RequireValue(args, ++i, a).ToLowerInvariant();
+                        if (opt.Format != "json")
+                            throw new CliUsageException($"Unsupported format '{opt.Format}'. Only 'json' is supported.");
+                        break;
+                    case "--vulns":
+                        opt.VulnsPath = RequireValue(args, ++i, a);
+                        break;
+                    default:
+                        throw new CliUsageException($"Unknown argument: '{a}'");
+                }
+            }
+
+            if (opt.Verbose && opt.Quiet)
+                throw new CliUsageException("--verbose and --quiet are mutually exclusive.");
+
+            return opt;
+        }
+
+        private static string RequireValue(string[] args, int index, string flag)
+        {
+            if (index >= args.Length)
+                throw new CliUsageException($"Missing value for '{flag}'.");
+            return args[index];
+        }
+
+        public static void PrintHelp(TextWriter writer)
+        {
+            writer.WriteLine("WinScanner - local-only Windows vulnerability scanner");
+            writer.WriteLine();
+            writer.WriteLine("USAGE:");
+            writer.WriteLine("  WinScanner [COMMAND] [OPTIONS]");
+            writer.WriteLine();
+            writer.WriteLine("COMMANDS:");
+            writer.WriteLine("  scan                Run a local scan (default when no command given)");
+            writer.WriteLine();
+            writer.WriteLine("OPTIONS:");
+            writer.WriteLine("  -o, --output PATH   Write the scan report to PATH (JSON)");
+            writer.WriteLine("      --format FMT    Output format: json (default, only value supported today)");
+            writer.WriteLine("      --vulns PATH    Override path to the threats database JSON");
+            writer.WriteLine("  -v, --verbose       Verbose console logging");
+            writer.WriteLine("      --quiet         Suppress banner / informational lines on stdout");
+            writer.WriteLine("  -h, --help          Show this help and exit");
+            writer.WriteLine("      --version       Show version and exit");
+            writer.WriteLine();
+            writer.WriteLine("EXIT CODES:");
+            writer.WriteLine("  0   Scan completed successfully");
+            writer.WriteLine("  1   Unexpected error");
+            writer.WriteLine("  2   Invalid command-line usage");
+            writer.WriteLine();
+            writer.WriteLine("EXAMPLES:");
+            writer.WriteLine("  WinScanner scan");
+            writer.WriteLine("  WinScanner scan --output report.json");
+            writer.WriteLine("  WinScanner scan -o ./scan.json --verbose");
+        }
+    }
+
+    internal static class ScanRunner
+    {
+        public static int Run(CliOptions opts)
+        {
+            DateTime scanStart = DateTime.UtcNow;
+
+            if (!opts.Quiet)
+            {
+                Console.WriteLine("========================================");
+                Console.WriteLine($"   WinScanner {Program.Version}");
+                Console.WriteLine($"   Local-only read-only scan");
+                Console.WriteLine("========================================");
+            }
+
+            List<Threat> threats = VulnerabilityData.GetKnownThreats(opts.VulnsPath);
+            var auditor = new WindowsAuditor();
+
+            List<InstalledApp> foundApps;
+            try
+            {
+                foundApps = auditor.ScanInstalledSoftware();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[!] Failed to enumerate installed software: {ex.Message}");
+                foundApps = new List<InstalledApp>();
+            }
+
+            try
+            {
+                auditor.AuditOSHardening();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[!] OS hardening audit failed: {ex.Message}");
+            }
+
+            if (opts.Verbose)
+            {
+                Console.WriteLine($"[i] Loaded {threats.Count} known threats");
+                Console.WriteLine($"[i] Discovered {foundApps.Count} installed applications");
+            }
+
+            var matches = new List<MatchRecord>();
+            foreach (var app in foundApps)
+            {
+                if (string.IsNullOrEmpty(app.Name)) continue;
+                foreach (var threat in threats)
+                {
+                    if (string.IsNullOrEmpty(threat.Name)) continue;
+                    if (app.Name.IndexOf(threat.Name, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        matches.Add(new MatchRecord(app, threat));
+                    }
+                }
+            }
+
+            if (!opts.Quiet)
+            {
+                Console.WriteLine();
+                Console.WriteLine($"[+] Scanned {foundApps.Count} installed applications");
+                Console.WriteLine($"[+] Potential matches: {matches.Count}");
+                foreach (var m in matches)
+                {
+                    var prev = Console.ForegroundColor;
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.WriteLine($"[!] {m.App.Name} {m.App.Version} -> {m.Threat.CVE} ({m.Threat.Severity})");
+                    Console.ForegroundColor = prev;
+                }
+            }
+
+            DateTime scanEnd = DateTime.UtcNow;
+
+            if (!string.IsNullOrEmpty(opts.OutputPath))
+            {
+                WriteJsonReport(opts.OutputPath!, scanStart, scanEnd, foundApps, threats, matches, opts);
+                if (!opts.Quiet)
+                    Console.WriteLine($"[+] JSON report written: {opts.OutputPath}");
+            }
+
+            return 0;
+        }
+
+        private static void WriteJsonReport(
+            string path,
+            DateTime scanStart,
+            DateTime scanEnd,
+            List<InstalledApp> foundApps,
+            List<Threat> threats,
+            List<MatchRecord> matches,
+            CliOptions opts)
+        {
+            // Day 1 placeholder schema. The full Finding[] schema lands on Day 2.
+            var report = new
+            {
+                schemaVersion = Program.SchemaVersion,
+                scanner = new
+                {
+                    name = "WinScanner",
+                    version = Program.Version,
+                },
+                metadata = new
+                {
+                    host = Environment.MachineName,
+                    user = Environment.UserName,
+                    osPlatform = Environment.OSVersion.Platform.ToString(),
+                    osVersion = Environment.OSVersion.VersionString,
+                    is64BitOs = Environment.Is64BitOperatingSystem,
+                    scanStartUtc = scanStart.ToString("o"),
+                    scanEndUtc = scanEnd.ToString("o"),
+                    durationMs = (long)(scanEnd - scanStart).TotalMilliseconds,
+                    threatsLoaded = threats.Count,
+                    installedAppsDiscovered = foundApps.Count,
+                    matchesDetected = matches.Count,
+                    invocation = new
+                    {
+                        verbose = opts.Verbose,
+                        quiet = opts.Quiet,
+                        format = opts.Format,
+                        vulnsPath = opts.VulnsPath,
+                    },
+                },
+                preliminaryMatches = matches.ConvertAll(m => new
+                {
+                    productName = m.App.Name,
+                    installedVersion = m.App.Version,
+                    installLocation = m.App.InstallLocation,
+                    cve = m.Threat.CVE,
+                    severity = m.Threat.Severity,
+                    maxVulnerableVersion = m.Threat.MaxVulnerableVersion,
+                    remediation = m.Threat.Remediation,
+                    detectionMethod = "Registry_Uninstall_NameSubstring",
+                    note = "Day 1 placeholder; will be promoted to full Finding[] in Day 2.",
+                }),
+                installedApps = foundApps.ConvertAll(a => new
+                {
+                    name = a.Name,
+                    version = a.Version,
+                    installLocation = a.InstallLocation,
+                }),
+            };
+
+            var jsonOpts = new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+            };
+
+            string json = JsonSerializer.Serialize(report, jsonOpts);
+
+            string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                Directory.CreateDirectory(dir);
+
+            File.WriteAllText(path, json);
+        }
+
+        private sealed record MatchRecord(InstalledApp App, Threat Threat);
+    }
+}

@@ -1,0 +1,20 @@
+[
+  {
+    "Name": "WinRAR",
+    "MaxVulnerableVersion": "6.22",
+    "CVE": "CVE-2023-38831",
+    "Severity": "CRITICAL"
+  },
+  {
+    "Name": "Google Chrome",
+    "MaxVulnerableVersion": "120.0.0",
+    "CVE": "CVE-2024-5217",
+    "Severity": "HIGH"
+  },
+  {
+    "Name": "VulnerableApp",
+    "MaxVulnerableVersion": "1.1.0",
+    "CVE": "CVE-MINE-1337",
+    "Severity": "LOW"
+  }
+]
