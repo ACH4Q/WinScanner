@@ -7,67 +7,144 @@ namespace WinScanner
 {
     public class WindowsAuditor
     {
+        private static readonly (RegistryHive Hive, string Path)[] UninstallRoots = new[]
+        {
+            (RegistryHive.LocalMachine, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (RegistryHive.LocalMachine, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (RegistryHive.CurrentUser,  @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        };
+
         public List<InstalledApp> ScanInstalledSoftware()
         {
-            List<InstalledApp> foundApps = new List<InstalledApp>();
-            string[] registryPaths =
+            var foundApps = new List<InstalledApp>();
+
+            foreach (var (hive, path) in UninstallRoots)
             {
-                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-                @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
-            };
-            foreach (string path in registryPaths)
-            {
-                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(path))
+                using var root = RegistryKey.OpenBaseKey(hive, RegistryView.Default);
+                using var key = root.OpenSubKey(path);
+                if (key == null)
+                    continue;
+                foreach (string subkeyName in key.GetSubKeyNames())
                 {
-                    if (key == null)
+                    using var subkey = key.OpenSubKey(subkeyName);
+                    if (subkey == null)
                         continue;
-                    foreach (string subkeyName in key.GetSubKeyNames())
+                    string? name = subkey.GetValue("DisplayName") as string;
+                    if (string.IsNullOrWhiteSpace(name))
+                        continue;
+                    if (subkeyName.StartsWith("KB", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string? systemComponent = subkey.GetValue("SystemComponent")?.ToString();
+                    if (systemComponent == "1")
+                        continue;
+                    foundApps.Add(new InstalledApp
                     {
-                        using (RegistryKey subkey = key.OpenSubKey(subkeyName))
-                        {
-                            if (subkey == null)
-                                continue;
-                            string name = subkey.GetValue("DisplayName") as string;
-                            string version = subkey.GetValue("DisplayVersion") as string;
-                            if (!string.IsNullOrEmpty(name))
-                            {
-                                foundApps.Add(new InstalledApp 
-                                { 
-                                    Name = name, 
-                                    Version = version ?? "Unknown" 
-                                });
-                            }
-                        }
-                    }
+                        Name = name,
+                        Version = subkey.GetValue("DisplayVersion") as string ?? "Unknown",
+                        Publisher = subkey.GetValue("Publisher") as string,
+                        InstallLocation = subkey.GetValue("InstallLocation") as string,
+                        UninstallString = subkey.GetValue("UninstallString") as string,
+                        InstallDate = subkey.GetValue("InstallDate") as string,
+                        RegistryPath = $"{HiveName(hive)}\\{path}\\{subkeyName}",
+                    });
                 }
             }
             return foundApps;
         }
-        public void AuditOSHardening()
+
+        public List<ConfigurationDriftCheck> AuditOSHardening(bool writeConsole = true)
         {
-            Console.ForegroundColor = ConsoleColor.Cyan;
-            Console.WriteLine("\n[+] Running OS Hardening Audit...");
-            Console.ResetColor();
+            var checks = new List<ConfigurationDriftCheck>();
+            var now = DateTime.UtcNow;
+            checks.Add(CheckGuestAccount(now, writeConsole));
+            return checks;
+        }
+
+        private static ConfigurationDriftCheck CheckGuestAccount(DateTime ts, bool writeConsole)
+        {
+            var check = new ConfigurationDriftCheck
+            {
+                CheckId = "GUEST_ACCOUNT_ENABLED",
+                Title = "Built-in Guest account should be disabled",
+                Severity = "MEDIUM",
+                DetectionMethod = "Process_NetUser_Guest",
+                RemediationAction = "Disable the Guest account: 'net user Guest /active:no' (run elevated).",
+                ScanTimestampUtc = ts,
+            };
+
             try
             {
-                System.Diagnostics.Process proc = new System.Diagnostics.Process();
+                var proc = new System.Diagnostics.Process();
                 proc.StartInfo.FileName = "net.exe";
                 proc.StartInfo.Arguments = "user Guest";
                 proc.StartInfo.RedirectStandardOutput = true;
+                proc.StartInfo.RedirectStandardError = true;
                 proc.StartInfo.UseShellExecute = false;
+                proc.StartInfo.CreateNoWindow = true;
                 proc.Start();
                 string output = proc.StandardOutput.ReadToEnd();
-                if (output.Contains("Account active               Yes"))
+                proc.WaitForExit();
+
+                string? activeLine = null;
+                foreach (var line in output.Split('\n'))
                 {
-                    Console.WriteLine("[!] ALERT: Guest Account is ENABLED.");
-                } else
-                {
-                    Console.WriteLine("[OK] Guest Account is disabled.");
+                    if (line.IndexOf("Account active", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        activeLine = line.Trim();
+                        break;
+                    }
                 }
-            } catch
-            {
-                Console.WriteLine("[-] Could not audit Guest account (Run as Admin).");
+
+                if (activeLine == null)
+                {
+                    check.Status = "UNKNOWN";
+                    check.EvidenceCollected = "net user Guest output did not contain an 'Account active' line (non-English locale or unexpected output).";
+                }
+                else if (activeLine.IndexOf("Yes", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    check.Status = "FAIL";
+                    check.EvidenceCollected = $"net user Guest line: \"{activeLine}\"";
+                }
+                else if (activeLine.IndexOf("No", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    check.Status = "PASS";
+                    check.EvidenceCollected = $"net user Guest line: \"{activeLine}\"";
+                }
+                else
+                {
+                    check.Status = "UNKNOWN";
+                    check.EvidenceCollected = $"Could not interpret 'Account active' line: \"{activeLine}\"";
+                }
+
+                if (writeConsole)
+                {
+                    var prev = Console.ForegroundColor;
+                    Console.ForegroundColor = check.Status == "FAIL" ? ConsoleColor.Red
+                                            : check.Status == "PASS" ? ConsoleColor.Green
+                                            : ConsoleColor.Yellow;
+                    Console.WriteLine($"[{check.Status}] {check.Title}");
+                    Console.ForegroundColor = prev;
+                }
             }
+            catch (Exception ex)
+            {
+                check.Status = "UNKNOWN";
+                check.EvidenceCollected = $"Could not query Guest account: {ex.Message} (try running elevated).";
+                if (writeConsole)
+                    Console.Error.WriteLine($"[-] Guest account check failed: {ex.Message}");
+            }
+
+            return check;
         }
+
+        private static string HiveName(RegistryHive hive) => hive switch
+        {
+            RegistryHive.LocalMachine => "HKLM",
+            RegistryHive.CurrentUser => "HKCU",
+            RegistryHive.ClassesRoot => "HKCR",
+            RegistryHive.Users => "HKU",
+            _ => hive.ToString(),
+        };
     }
 }

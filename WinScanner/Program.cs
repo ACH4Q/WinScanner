@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
@@ -9,7 +9,7 @@ namespace WinScanner
     internal static class Program
     {
         public const string Version = "0.2.0";
-        public const string SchemaVersion = "0.1";
+        public const string SchemaVersion = "0.2";
         private static int Main(string[] args)
         {
             try
@@ -78,13 +78,11 @@ namespace WinScanner
         {
             var opt = new CliOptions();
             int i = 0;
-
             if (args.Length > 0 && !args[0].StartsWith("-", StringComparison.Ordinal))
             {
                 opt.Command = args[0];
                 i = 1;
             }
-
             for (; i < args.Length; i++)
             {
                 string a = args[i];
@@ -123,17 +121,14 @@ namespace WinScanner
 
             if (opt.Verbose && opt.Quiet)
                 throw new CliUsageException("--verbose and --quiet are mutually exclusive.");
-
             return opt;
         }
-
         private static string RequireValue(string[] args, int index, string flag)
         {
             if (index >= args.Length)
                 throw new CliUsageException($"Missing value for '{flag}'.");
             return args[index];
         }
-
         public static void PrintHelp(TextWriter writer)
         {
             writer.WriteLine("WinScanner - local-only Windows vulnerability scanner");
@@ -164,7 +159,6 @@ namespace WinScanner
             writer.WriteLine("  WinScanner scan -o ./scan.json --verbose");
         }
     }
-
     internal static class ScanRunner
     {
         public static int Run(CliOptions opts)
@@ -178,10 +172,8 @@ namespace WinScanner
                 Console.WriteLine($"   Local-only read-only scan");
                 Console.WriteLine("========================================");
             }
-
             List<Threat> threats = VulnerabilityData.GetKnownThreats(opts.VulnsPath);
             var auditor = new WindowsAuditor();
-
             List<InstalledApp> foundApps;
             try
             {
@@ -193,54 +185,43 @@ namespace WinScanner
                 foundApps = new List<InstalledApp>();
             }
 
+            List<ConfigurationDriftCheck> driftChecks;
             try
             {
-                auditor.AuditOSHardening();
+                driftChecks = auditor.AuditOSHardening(writeConsole: !opts.Quiet);
             }
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"[!] OS hardening audit failed: {ex.Message}");
+                driftChecks = new List<ConfigurationDriftCheck>();
             }
 
             if (opts.Verbose)
             {
                 Console.WriteLine($"[i] Loaded {threats.Count} known threats");
                 Console.WriteLine($"[i] Discovered {foundApps.Count} installed applications");
+                Console.WriteLine($"[i] Ran {driftChecks.Count} configuration drift checks");
             }
 
-            var matches = new List<MatchRecord>();
-            foreach (var app in foundApps)
-            {
-                if (string.IsNullOrEmpty(app.Name)) continue;
-                foreach (var threat in threats)
-                {
-                    if (string.IsNullOrEmpty(threat.Name)) continue;
-                    if (app.Name.IndexOf(threat.Name, StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        matches.Add(new MatchRecord(app, threat));
-                    }
-                }
-            }
+            var findings = BuildFindings(foundApps, threats);
 
             if (!opts.Quiet)
             {
                 Console.WriteLine();
                 Console.WriteLine($"[+] Scanned {foundApps.Count} installed applications");
-                Console.WriteLine($"[+] Potential matches: {matches.Count}");
-                foreach (var m in matches)
+                Console.WriteLine($"[+] Findings: {findings.Count}");
+                foreach (var f in findings)
                 {
                     var prev = Console.ForegroundColor;
                     Console.ForegroundColor = ConsoleColor.Red;
-                    Console.WriteLine($"[!] {m.App.Name} {m.App.Version} -> {m.Threat.CVE} ({m.Threat.Severity})");
+                    Console.WriteLine($"[!] {f.Product} {f.InstalledVersion} -> {f.CveId} ({f.CvssRating}) [confidence={f.ConfidenceScore}]");
                     Console.ForegroundColor = prev;
                 }
             }
-
             DateTime scanEnd = DateTime.UtcNow;
-
             if (!string.IsNullOrEmpty(opts.OutputPath))
             {
-                WriteJsonReport(opts.OutputPath!, scanStart, scanEnd, foundApps, threats, matches, opts);
+                WriteJsonReport(opts.OutputPath!, scanStart, scanEnd, foundApps, threats, findings, driftChecks, opts);
                 if (!opts.Quiet)
                     Console.WriteLine($"[+] JSON report written: {opts.OutputPath}");
             }
@@ -248,16 +229,70 @@ namespace WinScanner
             return 0;
         }
 
+        private static List<Finding> BuildFindings(List<InstalledApp> foundApps, List<Threat> threats)
+        {
+            var findings = new List<Finding>();
+            var now = DateTime.UtcNow;
+            foreach (var app in foundApps)
+            {
+                if (string.IsNullOrEmpty(app.Name))
+                    continue;
+                foreach (var threat in threats)
+                {
+                    if (string.IsNullOrEmpty(threat.Name))
+                        continue;
+                    if (app.Name.IndexOf(threat.Name, StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
+                    findings.Add(new Finding
+                    {
+                        Vendor = app.Publisher,
+                        Product = app.Name,
+                        InstalledVersion = app.Version,
+                        VulnerableVersion = string.IsNullOrEmpty(threat.MaxVulnerableVersion)
+                            ? null
+                            : $"<= {threat.MaxVulnerableVersion}",
+                        LatestAvailableVersion = null,
+                        CveId = threat.CVE,
+                        WeaknessDiscoveredDate = null,
+                        CvssScore = null,
+                        CvssRating = threat.Severity,
+                        KnownExploited = false,
+                        PublicExploitAvailable = false,
+                        PatchAvailable = false,
+                        RemediationAction = threat.Remediation,
+                        DetectionMethod = "Registry_Uninstall_NameSubstring",
+                        ConfidenceScore = 50,
+                        EvidenceCollected = BuildEvidence(app, threat),
+                        ScanTimestampUtc = now,
+                    });
+                }
+            }
+
+            return findings;
+        }
+        private static string BuildEvidence(InstalledApp app, Threat threat)
+        {
+            var parts = new List<string>
+            {
+                $"registryPath='{app.RegistryPath}'",
+                $"displayName='{app.Name}'",
+                $"displayVersion='{app.Version}'",
+            };
+            if (!string.IsNullOrEmpty(app.Publisher)) parts.Add($"publisher='{app.Publisher}'");
+            if (!string.IsNullOrEmpty(app.InstallLocation)) parts.Add($"installLocation='{app.InstallLocation}'");
+            parts.Add($"matchedThreatName='{threat.Name}'");
+            return string.Join("; ", parts);
+        }
         private static void WriteJsonReport(
             string path,
             DateTime scanStart,
             DateTime scanEnd,
             List<InstalledApp> foundApps,
             List<Threat> threats,
-            List<MatchRecord> matches,
+            List<Finding> findings,
+            List<ConfigurationDriftCheck> driftChecks,
             CliOptions opts)
         {
-            // Day 1 placeholder schema. The full Finding[] schema lands on Day 2.
             var report = new
             {
                 schemaVersion = Program.SchemaVersion,
@@ -278,7 +313,8 @@ namespace WinScanner
                     durationMs = (long)(scanEnd - scanStart).TotalMilliseconds,
                     threatsLoaded = threats.Count,
                     installedAppsDiscovered = foundApps.Count,
-                    matchesDetected = matches.Count,
+                    findingsCount = findings.Count,
+                    configurationDriftCount = driftChecks.Count,
                     invocation = new
                     {
                         verbose = opts.Verbose,
@@ -287,29 +323,17 @@ namespace WinScanner
                         vulnsPath = opts.VulnsPath,
                     },
                 },
-                preliminaryMatches = matches.ConvertAll(m => new
+                inventory = new
                 {
-                    productName = m.App.Name,
-                    installedVersion = m.App.Version,
-                    installLocation = m.App.InstallLocation,
-                    cve = m.Threat.CVE,
-                    severity = m.Threat.Severity,
-                    maxVulnerableVersion = m.Threat.MaxVulnerableVersion,
-                    remediation = m.Threat.Remediation,
-                    detectionMethod = "Registry_Uninstall_NameSubstring",
-                    note = "Day 1 placeholder; will be promoted to full Finding[] in Day 2.",
-                }),
-                installedApps = foundApps.ConvertAll(a => new
-                {
-                    name = a.Name,
-                    version = a.Version,
-                    installLocation = a.InstallLocation,
-                }),
+                    installedApps = foundApps,
+                },
+                findings,
+                configurationDrift = driftChecks,
             };
-
             var jsonOpts = new JsonSerializerOptions
             {
                 WriteIndented = true,
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
                 DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
             };
 
@@ -321,7 +345,5 @@ namespace WinScanner
 
             File.WriteAllText(path, json);
         }
-
-        private sealed record MatchRecord(InstalledApp App, Threat Threat);
     }
 }
