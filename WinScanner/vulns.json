@@ -3,18 +3,39 @@
     "Name": "WinRAR",
     "MaxVulnerableVersion": "6.22",
     "CVE": "CVE-2023-38831",
-    "Severity": "CRITICAL"
+    "Severity": "CRITICAL",
+    "CvssScore": 7.8,
+    "WeaknessDiscoveredDate": "2023-08-17",
+    "KnownExploited": true,
+    "PublicExploitAvailable": true,
+    "CisaKev": true,
+    "PatchAvailable": true,
+    "Remediation": "Upgrade WinRAR to a fixed release from the vendor."
   },
   {
     "Name": "Google Chrome",
     "MaxVulnerableVersion": "120.0.0",
     "CVE": "CVE-2024-5217",
-    "Severity": "HIGH"
+    "Severity": "HIGH",
+    "CvssScore": 8.8,
+    "WeaknessDiscoveredDate": "2024-05-01",
+    "KnownExploited": false,
+    "PublicExploitAvailable": false,
+    "CisaKev": false,
+    "PatchAvailable": true,
+    "Remediation": "Update Chrome to the latest stable channel."
   },
   {
     "Name": "VulnerableApp",
     "MaxVulnerableVersion": "1.1.0",
     "CVE": "CVE-MINE-1337",
-    "Severity": "LOW"
+    "Severity": "LOW",
+    "CvssScore": 3.1,
+    "WeaknessDiscoveredDate": "2024-01-10",
+    "KnownExploited": false,
+    "PublicExploitAvailable": true,
+    "CisaKev": false,
+    "PatchAvailable": false,
+    "Remediation": "Remove demo app or apply vendor patch when available."
   }
 ]

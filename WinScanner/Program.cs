@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using WinScanner.Models;
 
@@ -8,8 +10,8 @@ namespace WinScanner
 {
     internal static class Program
     {
-        public const string Version = "0.2.0";
-        public const string SchemaVersion = "0.2";
+        public const string Version = "0.4.0";
+        public const string SchemaVersion = "0.4";
         private static int Main(string[] args)
         {
             try
@@ -48,7 +50,6 @@ namespace WinScanner
                 return 1;
             }
         }
-
         private static int UsageError(string message)
         {
             Console.Error.WriteLine($"[!] {message}");
@@ -57,7 +58,6 @@ namespace WinScanner
             return 2;
         }
     }
-
     internal sealed class CliUsageException : Exception
     {
         public CliUsageException(string message) : base(message) { }
@@ -184,7 +184,6 @@ namespace WinScanner
                 Console.Error.WriteLine($"[!] Failed to enumerate installed software: {ex.Message}");
                 foundApps = new List<InstalledApp>();
             }
-
             List<ConfigurationDriftCheck> driftChecks;
             try
             {
@@ -195,16 +194,20 @@ namespace WinScanner
                 Console.Error.WriteLine($"[!] OS hardening audit failed: {ex.Message}");
                 driftChecks = new List<ConfigurationDriftCheck>();
             }
+            WindowsOsSnapshot? osSnapshot = auditor.TryGetOperatingSystemSnapshot();
+            DateTime? lastBootUtc = osSnapshot?.LastBootUtc;
+            (List<InstalledHotfix> installedHotfixes, string? hotfixWmiError) = auditor.EnumerateInstalledHotfixes();
 
             if (opts.Verbose)
             {
                 Console.WriteLine($"[i] Loaded {threats.Count} known threats");
                 Console.WriteLine($"[i] Discovered {foundApps.Count} installed applications");
                 Console.WriteLine($"[i] Ran {driftChecks.Count} configuration drift checks");
+                Console.WriteLine($"[i] Enumerated {installedHotfixes.Count} installed hotfixes (WMI)");
+                if (!string.IsNullOrEmpty(hotfixWmiError))
+                    Console.Error.WriteLine($"[!] Hotfix WMI note: {hotfixWmiError}");
             }
-
             var findings = BuildFindings(foundApps, threats);
-
             if (!opts.Quiet)
             {
                 Console.WriteLine();
@@ -214,18 +217,18 @@ namespace WinScanner
                 {
                     var prev = Console.ForegroundColor;
                     Console.ForegroundColor = ConsoleColor.Red;
-                    Console.WriteLine($"[!] {f.Product} {f.InstalledVersion} -> {f.CveId} ({f.CvssRating}) [confidence={f.ConfidenceScore}]");
+                    string rs = f.RiskScore is null ? "n/a" : $"{f.RiskScore:0.#}";
+                    Console.WriteLine($"[!] {f.Product} {f.InstalledVersion} -> {f.CveId} ({f.CvssRating}) risk={rs} [confidence={f.ConfidenceScore}]");
                     Console.ForegroundColor = prev;
                 }
             }
             DateTime scanEnd = DateTime.UtcNow;
             if (!string.IsNullOrEmpty(opts.OutputPath))
             {
-                WriteJsonReport(opts.OutputPath!, scanStart, scanEnd, foundApps, threats, findings, driftChecks, opts);
+                WriteJsonReport(opts.OutputPath!, scanStart, scanEnd, lastBootUtc, osSnapshot, installedHotfixes, hotfixWmiError, foundApps, threats, findings, driftChecks, opts);
                 if (!opts.Quiet)
                     Console.WriteLine($"[+] JSON report written: {opts.OutputPath}");
             }
-
             return 0;
         }
 
@@ -243,6 +246,12 @@ namespace WinScanner
                         continue;
                     if (app.Name.IndexOf(threat.Name, StringComparison.OrdinalIgnoreCase) < 0)
                         continue;
+                    var (riskScore, riskBreakdown) = RiskScoring.Compute(
+                        threat.CvssScore,
+                        threat.Severity,
+                        threat.KnownExploited,
+                        threat.CisaKev,
+                        threat.PublicExploitAvailable);
                     findings.Add(new Finding
                     {
                         Vendor = app.Publisher,
@@ -253,21 +262,23 @@ namespace WinScanner
                             : $"<= {threat.MaxVulnerableVersion}",
                         LatestAvailableVersion = null,
                         CveId = threat.CVE,
-                        WeaknessDiscoveredDate = null,
-                        CvssScore = null,
+                        WeaknessDiscoveredDate = ParseOptionalThreatDate(threat.WeaknessDiscoveredDate),
+                        CvssScore = threat.CvssScore,
                         CvssRating = threat.Severity,
-                        KnownExploited = false,
-                        PublicExploitAvailable = false,
-                        PatchAvailable = false,
+                        KnownExploited = threat.KnownExploited,
+                        PublicExploitAvailable = threat.PublicExploitAvailable,
+                        PatchAvailable = threat.PatchAvailable,
                         RemediationAction = threat.Remediation,
                         DetectionMethod = "Registry_Uninstall_NameSubstring",
                         ConfidenceScore = 50,
                         EvidenceCollected = BuildEvidence(app, threat),
                         ScanTimestampUtc = now,
+                        RiskScore = riskScore,
+                        RiskScoreBreakdown = riskBreakdown,
+                        CisaKevListed = threat.CisaKev,
                     });
                 }
             }
-
             return findings;
         }
         private static string BuildEvidence(InstalledApp app, Threat threat)
@@ -283,16 +294,39 @@ namespace WinScanner
             parts.Add($"matchedThreatName='{threat.Name}'");
             return string.Join("; ", parts);
         }
+        private static DateTime? ParseOptionalThreatDate(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return null;
+            if (DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out DateTime asUtc))
+                return asUtc;
+            if (DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime any))
+                return DateTime.SpecifyKind(any, DateTimeKind.Utc);
+            return null;
+        }
         private static void WriteJsonReport(
             string path,
             DateTime scanStart,
             DateTime scanEnd,
+            DateTime? lastBootUtc,
+            WindowsOsSnapshot? osSnapshot,
+            List<InstalledHotfix> installedHotfixes,
+            string? hotfixWmiError,
             List<InstalledApp> foundApps,
             List<Threat> threats,
             List<Finding> findings,
             List<ConfigurationDriftCheck> driftChecks,
             CliOptions opts)
         {
+            long? uptimeSeconds = lastBootUtc.HasValue
+                ? (long)Math.Max(0, (scanEnd - lastBootUtc.Value).TotalSeconds)
+                : null;
+
+            int productsWithFindings = findings
+                .Select(f => f.Product)
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count();
             var report = new
             {
                 schemaVersion = Program.SchemaVersion,
@@ -308,6 +342,12 @@ namespace WinScanner
                     osPlatform = Environment.OSVersion.Platform.ToString(),
                     osVersion = Environment.OSVersion.VersionString,
                     is64BitOs = Environment.Is64BitOperatingSystem,
+                    osCaption = osSnapshot?.Caption,
+                    osBuildNumber = osSnapshot?.BuildNumber,
+                    osVersionWmi = osSnapshot?.Version,
+                    osArchitecture = osSnapshot?.OsArchitecture,
+                    lastBootTimeUtc = lastBootUtc?.ToString("o"),
+                    uptimeSecondsAtScanEnd = uptimeSeconds,
                     scanStartUtc = scanStart.ToString("o"),
                     scanEndUtc = scanEnd.ToString("o"),
                     durationMs = (long)(scanEnd - scanStart).TotalMilliseconds,
@@ -315,6 +355,14 @@ namespace WinScanner
                     installedAppsDiscovered = foundApps.Count,
                     findingsCount = findings.Count,
                     configurationDriftCount = driftChecks.Count,
+                    installedHotfixesCount = installedHotfixes.Count,
+                    wmiHotfixesError = hotfixWmiError,
+                    inventoryNote = "inventory.installedApps lists every enumerated application for asset inventory; findings only include software matched to the local threat database.",
+                    inventorySummary = new
+                    {
+                        totalInstalledApplications = foundApps.Count,
+                        distinctProductsWithFindings = productsWithFindings,
+                    },
                     invocation = new
                     {
                         verbose = opts.Verbose,
@@ -327,6 +375,7 @@ namespace WinScanner
                 {
                     installedApps = foundApps,
                 },
+                installedHotfixes,
                 findings,
                 configurationDrift = driftChecks,
             };

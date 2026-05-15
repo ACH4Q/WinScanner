@@ -14,8 +14,7 @@ namespace WinScanner.Detectors
             List<Finding> findings = new List<Finding>();
             try
             {
-                ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT * FROM Win32_QuickFixEngineering");
-                
+                using var searcher = new ManagementObjectSearcher("SELECT * FROM Win32_QuickFixEngineering");
             }
             catch (Exception ex)
             {

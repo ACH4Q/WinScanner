@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Management;
 using Microsoft.Win32;
 using WinScanner.Models;
 
@@ -13,6 +15,70 @@ namespace WinScanner
             (RegistryHive.LocalMachine, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
             (RegistryHive.CurrentUser,  @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
         };
+        /// <summary>Single WMI query for OS caption/build/architecture and last boot (UTC).</summary>
+        public WindowsOsSnapshot? TryGetOperatingSystemSnapshot()
+        {
+            try
+            {
+                const string q = "SELECT Caption, Version, BuildNumber, OSArchitecture, LastBootUpTime FROM Win32_OperatingSystem";
+                using var searcher = new ManagementObjectSearcher(q);
+                foreach (ManagementObject mo in searcher.Get())
+                {
+                    using (mo)
+                    {
+                        var snap = new WindowsOsSnapshot
+                        {
+                            Caption = mo["Caption"]?.ToString(),
+                            Version = mo["Version"]?.ToString(),
+                            BuildNumber = mo["BuildNumber"]?.ToString(),
+                            OsArchitecture = mo["OSArchitecture"]?.ToString(),
+                        };
+                        if (mo["LastBootUpTime"] is string wmiBoot)
+                            snap.LastBootUtc = ManagementDateTimeConverter.ToDateTime(wmiBoot).ToUniversalTime();
+                        return snap;
+                    }
+                }
+            }
+            catch
+            {
+                // WMI disabled, non-Windows host, or access denied.
+            }
+
+            return null;
+        }
+
+        /// <summary>Installed hotfixes from Win32_QuickFixEngineering; deduped by HotFixID (case-insensitive).</summary>
+        public (List<InstalledHotfix> Items, string? Error) EnumerateInstalledHotfixes()
+        {
+            var byId = new Dictionary<string, InstalledHotfix>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                const string q = "SELECT HotFixID, InstalledOn, Description FROM Win32_QuickFixEngineering";
+                using var searcher = new ManagementObjectSearcher(q);
+                foreach (ManagementObject mo in searcher.Get())
+                {
+                    using (mo)
+                    {
+                        string? id = mo["HotFixID"]?.ToString()?.Trim();
+                        if (string.IsNullOrEmpty(id))
+                            continue;
+                        byId[id] = new InstalledHotfix
+                        {
+                            HotFixId = id,
+                            InstalledOn = mo["InstalledOn"]?.ToString(),
+                            Description = mo["Description"]?.ToString(),
+                        };
+                    }
+                }
+
+                List<InstalledHotfix> list = byId.Values.OrderBy(h => h.HotFixId, StringComparer.OrdinalIgnoreCase).ToList();
+                return (list, null);
+            }
+            catch (Exception ex)
+            {
+                return (new List<InstalledHotfix>(), ex.Message);
+            }
+        }
 
         public List<InstalledApp> ScanInstalledSoftware()
         {
