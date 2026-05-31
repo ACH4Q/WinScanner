@@ -1,65 +1,80 @@
 # WinScanner-POC
 
-Local-only Windows scanner (see `WinScanner/`): registry inventory, WMI OS + hotfixes, optional JSON report, CISA-style risk flags on findings.
+Local Windows vulnerability scanner: one command, optional internet update, JSON report.
 
-## Build
-
-Requires [.NET 8 SDK](https://dotnet.microsoft.com/download). On Windows, from `WinScanner/`:
+## Quick start
 
 ```bash
-dotnet build
+cd WinScanner && dotnet build
+cd ..
+./winscanner -o report.json
 ```
 
-Run the built exe from the output directory so `vulns.json` is found beside the binary (or pass `--vulns`).
+Choose **1** (internet: update CISA threats, then scan) or **2** (offline: local `vulns.json` only).
 
-## Run a scan
+Windows: `winscanner.cmd -o report.json`
 
-```text
-WinScanner.exe scan -o report.json --verbose
-```
+Full steps: [`docs/QUICK-START.md`](docs/QUICK-START.md)
 
-## Threat database (`vulns.json`)
+## One-command reference
 
-The scanner loads an array of **Threat** objects (PascalCase JSON fields: `Name`, `CVE`, `Severity`, optional `CvssScore`, `WeaknessDiscoveredDate`, booleans `KnownExploited`, `PublicExploitAvailable`, `CisaKev`, `PatchAvailable`, optional `MaxVulnerableVersion`, `Remediation`). Matching today is **substring** on installed app display name vs `Name`.
+| Command | Purpose |
+|---------|---------|
+| `./winscanner -o report.json` | Interactive: internet or offline, then scan |
+| `./winscanner -o report.json --online` | Update threats from CISA KEV, then scan |
+| `./winscanner -o report.json --offline` | Offline scan only |
+| `./winscanner --help` | Help |
+| `./winscanner --version` | Version (0.7.0) |
 
-### Refresh from CISA KEV (recommended cadence: weekly)
+`-o` is required. The `scan` subcommand is not needed.
 
-From the **repository root** on a machine with PowerShell and internet access:
+## Internet vs offline
+
+| Mode | Network during run | Threat data |
+|------|-------------------|-------------|
+| **With internet** (menu `1` or `--online`) | Yes — CISA KEV download | `vulns.json` updated automatically |
+| **Without internet** (menu `2`, `--offline`, or default in scripts) | No | Uses `vulns.json` beside the executable |
+
+The scan itself always reads the machine locally (registry, WMI). Only the optional threat update step uses the network.
+
+## Documentation
+
+| Audience | Document |
+|----------|----------|
+| **Start here** | [`docs/QUICK-START.md`](docs/QUICK-START.md) |
+| **Ashraf (review pack)** | [`docs/for-ashraf/README.md`](docs/for-ashraf/README.md) |
+| **Personal study guide** | [`docs/COMPLETE-GUIDE-FROM-DAY-ONE.md`](docs/COMPLETE-GUIDE-FROM-DAY-ONE.md) |
+| **Architecture** | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
+| **Modules** | [`docs/MODULES.md`](docs/MODULES.md) |
+| **Demo / QA** | [`docs/DEMO.md`](docs/DEMO.md) |
+| **Task Scheduler** | [`docs/SCHEDULED-SCANS.md`](docs/SCHEDULED-SCANS.md) |
+| **Project diaries** | [`reports/README.md`](reports/README.md) |
+
+## Report output
+
+Schema **0.6** includes: `executiveSummary`, `inventory`, `findings`, `criticalFindings`, `installedHotfixes`, `osPatchPosture`, `unsupportedSoftware`, `detectionSources`, `configurationDrift`.
+
+## Optional: advanced threat refresh (PowerShell)
+
+Built-in internet mode updates **CISA KEV** inside the app. For NVD/MSRC enrichment, run separately on a connected machine:
 
 ```powershell
-# Merge official KEV into WinScanner\vulns.json (backs up implicitly: overwrite after download)
-.\scripts\Refresh-ThreatsFromKev.ps1
-
-# Smoke test: first 50 KEV rows only, write to a temp file
-.\scripts\Refresh-ThreatsFromKev.ps1 -MaxKevEntries 50 -OutputPath .\WinScanner\vulns.kev-smoke.json
-
-# KEV-only output (no merge with existing file)
-.\scripts\Refresh-ThreatsFromKev.ps1 -KevOnly -OutputPath .\WinScanner\vulns.kev-only.json
+.\scripts\Refresh-ThreatsFromNvd.ps1
+.\scripts\Refresh-ThreatsFromMsrc.ps1
 ```
 
-- **Raw download** is stored under `.kev-staging/` (gitignored).
-- **Merge rule:** existing threats are indexed by `CVE`. KEV updates set `CisaKev` and `KnownExploited` to true, merge `PublicExploitAvailable` if KEV marks ransomware campaign **Known**, and preserve your local `MaxVulnerableVersion`, `CvssScore`, `Severity`, `Remediation` when already set.
-- **Limitation:** KEV `product` text often **will not** match Windows `DisplayName` strings; Day-18+ version/CPE work reduces false negatives.
-- **Size:** A full KEV merge produces a **large** `vulns.json` (thousands of lines). Use **`-MaxKevEntries`** for laptops or CI smoke tests.
+Legacy KEV-only script: `.\scripts\Refresh-ThreatsFromKev.ps1`
 
-After refresh, run `WinScanner.exe scan -o out.json` once to sanity-check load time and JSON shape.
+## Exit codes
 
-**Example Threat row shape** (from KEV import; `null` may be omitted depending on tool):
+| Code | Meaning |
+|------|---------|
+| 0 | Success |
+| 1 | Error |
+| 2 | Invalid usage (missing `-o` or bad flags) |
 
-```json
-{
-  "Name": "Windows",
-  "CVE": "CVE-2026-32202",
-  "Severity": "HIGH",
-  "Remediation": "Apply mitigations per vendor instructions...",
-  "WeaknessDiscoveredDate": "2026-04-28",
-  "KnownExploited": true,
-  "PublicExploitAvailable": false,
-  "CisaKev": true,
-  "PatchAvailable": false
-}
-```
+## Requirements
 
-## Reports / planning
-
-Daily and sprint notes live under [`reports/`](reports/).
+- **Build / dev:** .NET 8 SDK  
+- **Real scan:** Windows (registry + WMI)  
+- **Linux/macOS:** build and tests only; scan returns empty inventory  

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+EXE="$ROOT/WinScanner/bin/Release/net8.0/WinScanner"
+if [[ ! -x "$EXE" ]]; then
+  EXE="$ROOT/WinScanner/bin/Debug/net8.0/WinScanner"
+fi
+if [[ -x "$EXE" ]]; then
+  exec "$EXE" "$@"
+fi
+cd "$ROOT/WinScanner"
+exec dotnet run -- "$@"

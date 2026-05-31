@@ -1,0 +1,53 @@
+[
+  {
+    "Name": "WinRAR",
+    "AlternateNames": ["winrar"],
+    "Cpe23Uri": "cpe:2.3:a:rarlab:winrar:*:*:*:*:*:*:*:*",
+    "MaxVulnerableVersion": "6.22",
+    "LatestAvailableVersion": "7.00",
+    "FixedKbIds": [],
+    "CVE": "CVE-2023-38831",
+    "Severity": "CRITICAL",
+    "CvssScore": 7.8,
+    "WeaknessDiscoveredDate": "2023-08-17",
+    "KnownExploited": true,
+    "PublicExploitAvailable": true,
+    "CisaKev": true,
+    "PatchAvailable": true,
+    "ExploitMaturity": "HIGH",
+    "RansomwareCampaignKnown": false,
+    "Remediation": "Upgrade WinRAR to a fixed release from the vendor."
+  },
+  {
+    "Name": "Google Chrome",
+    "AlternateNames": ["Chrome"],
+    "Cpe23Uri": "cpe:2.3:a:google:chrome:*:*:*:*:*:*:*:*",
+    "MaxVulnerableVersion": "120.0.0",
+    "LatestAvailableVersion": "125.0.0.0",
+    "CVE": "CVE-2024-5217",
+    "Severity": "HIGH",
+    "CvssScore": 8.8,
+    "WeaknessDiscoveredDate": "2024-05-01",
+    "KnownExploited": false,
+    "PublicExploitAvailable": false,
+    "CisaKev": false,
+    "PatchAvailable": true,
+    "ExploitMaturity": "UNPROVEN",
+    "Remediation": "Update Chrome to the latest stable channel."
+  },
+  {
+    "Name": "VulnerableApp",
+    "MaxVulnerableVersion": "1.1.0",
+    "LatestAvailableVersion": "2.0.0",
+    "CVE": "CVE-MINE-1337",
+    "Severity": "LOW",
+    "CvssScore": 3.1,
+    "WeaknessDiscoveredDate": "2024-01-10",
+    "KnownExploited": false,
+    "PublicExploitAvailable": true,
+    "CisaKev": false,
+    "PatchAvailable": false,
+    "ExploitMaturity": "POC",
+    "Remediation": "Remove demo app or apply vendor patch when available."
+  }
+]

@@ -4,15 +4,18 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
 using WinScanner.Models;
 
 namespace WinScanner
 {
     internal static class Program
     {
-        public const string Version = "0.4.0";
-        public const string SchemaVersion = "0.4";
-        private static int Main(string[] args)
+        public const string Version = "0.7.0";
+        public const string SchemaVersion = "0.6";
+        private static int Main(string[] args) => MainAsync(args).GetAwaiter().GetResult();
+
+        private static async Task<int> MainAsync(string[] args)
         {
             try
             {
@@ -30,11 +33,36 @@ namespace WinScanner
                     return 0;
                 }
 
-                return opts.Command switch
+                if (string.IsNullOrWhiteSpace(opts.OutputPath))
+                    return UsageError("Output file is required. Example: WinScanner -o report.json");
+
+                if (!string.Equals(opts.Command, "scan", StringComparison.OrdinalIgnoreCase))
+                    return UsageError($"Unknown command: '{opts.Command}'");
+
+                if (!opts.Quiet)
                 {
-                    "scan" => ScanRunner.Run(opts),
-                    _ => UsageError($"Unknown command: '{opts.Command}'"),
-                };
+                    Console.WriteLine("========================================");
+                    Console.WriteLine($"   WinScanner {Version}");
+                    Console.WriteLine("========================================");
+                }
+
+                bool useInternet = RunModePrompt.ResolveUseInternet(opts);
+                if (!opts.Quiet)
+                    Console.WriteLine(useInternet
+                        ? "[i] Mode: with internet (update threats, then scan)"
+                        : "[i] Mode: without internet (local scan only)");
+
+                if (useInternet)
+                {
+                    string vulnsPath = VulnerabilityData.ResolveThreatsPath(opts.VulnsPath);
+                    bool ok = await ThreatRefresh.RefreshFromInternetAsync(vulnsPath, opts.Quiet).ConfigureAwait(false);
+                    if (!ok)
+                    {
+                        Console.Error.WriteLine("[!] Continuing with existing local threat file...");
+                    }
+                }
+
+                return ScanRunner.Run(opts);
             }
             catch (CliUsageException ex)
             {
@@ -73,6 +101,7 @@ namespace WinScanner
         public bool Quiet { get; private set; }
         public bool ShowHelp { get; private set; }
         public bool ShowVersion { get; private set; }
+        public bool? UseInternet { get; private set; }
 
         public static CliOptions Parse(string[] args)
         {
@@ -114,6 +143,13 @@ namespace WinScanner
                     case "--vulns":
                         opt.VulnsPath = RequireValue(args, ++i, a);
                         break;
+                    case "--online":
+                    case "--internet":
+                        opt.UseInternet = true;
+                        break;
+                    case "--offline":
+                        opt.UseInternet = false;
+                        break;
                     default:
                         throw new CliUsageException($"Unknown argument: '{a}'");
                 }
@@ -131,32 +167,27 @@ namespace WinScanner
         }
         public static void PrintHelp(TextWriter writer)
         {
-            writer.WriteLine("WinScanner - local-only Windows vulnerability scanner");
+            writer.WriteLine("WinScanner - Windows vulnerability scanner");
             writer.WriteLine();
             writer.WriteLine("USAGE:");
-            writer.WriteLine("  WinScanner [COMMAND] [OPTIONS]");
+            writer.WriteLine("  WinScanner -o report.json");
             writer.WriteLine();
-            writer.WriteLine("COMMANDS:");
-            writer.WriteLine("  scan                Run a local scan (default when no command given)");
+            writer.WriteLine("You will be asked: with internet (update threats) or without (offline).");
             writer.WriteLine();
             writer.WriteLine("OPTIONS:");
-            writer.WriteLine("  -o, --output PATH   Write the scan report to PATH (JSON)");
-            writer.WriteLine("      --format FMT    Output format: json (default, only value supported today)");
-            writer.WriteLine("      --vulns PATH    Override path to the threats database JSON");
-            writer.WriteLine("  -v, --verbose       Verbose console logging");
-            writer.WriteLine("      --quiet         Suppress banner / informational lines on stdout");
-            writer.WriteLine("  -h, --help          Show this help and exit");
-            writer.WriteLine("      --version       Show version and exit");
-            writer.WriteLine();
-            writer.WriteLine("EXIT CODES:");
-            writer.WriteLine("  0   Scan completed successfully");
-            writer.WriteLine("  1   Unexpected error");
-            writer.WriteLine("  2   Invalid command-line usage");
+            writer.WriteLine("  -o, --output PATH   JSON report path (required)");
+            writer.WriteLine("      --online        Skip prompt; update threats from internet then scan");
+            writer.WriteLine("      --offline       Skip prompt; offline scan only");
+            writer.WriteLine("      --vulns PATH    Threat database JSON (default: vulns.json beside exe)");
+            writer.WriteLine("  -v, --verbose       More logging");
+            writer.WriteLine("      --quiet         Minimal output");
+            writer.WriteLine("  -h, --help          Help");
+            writer.WriteLine("      --version       Version");
             writer.WriteLine();
             writer.WriteLine("EXAMPLES:");
-            writer.WriteLine("  WinScanner scan");
-            writer.WriteLine("  WinScanner scan --output report.json");
-            writer.WriteLine("  WinScanner scan -o ./scan.json --verbose");
+            writer.WriteLine("  WinScanner -o report.json");
+            writer.WriteLine("  WinScanner -o report.json --offline");
+            writer.WriteLine("  WinScanner -o report.json --online");
         }
     }
     internal static class ScanRunner
@@ -165,25 +196,21 @@ namespace WinScanner
         {
             DateTime scanStart = DateTime.UtcNow;
 
-            if (!opts.Quiet)
-            {
-                Console.WriteLine("========================================");
-                Console.WriteLine($"   WinScanner {Program.Version}");
-                Console.WriteLine($"   Local-only read-only scan");
-                Console.WriteLine("========================================");
-            }
             List<Threat> threats = VulnerabilityData.GetKnownThreats(opts.VulnsPath);
             var auditor = new WindowsAuditor();
-            List<InstalledApp> foundApps;
+            List<InstalledApp> registryApps;
             try
             {
-                foundApps = auditor.ScanInstalledSoftware();
+                registryApps = auditor.ScanInstalledSoftware();
             }
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"[!] Failed to enumerate installed software: {ex.Message}");
-                foundApps = new List<InstalledApp>();
+                registryApps = new List<InstalledApp>();
             }
+            List<AppxPackage> appxPackages = auditor.ScanAppxPackages();
+            List<InstalledApp> foundApps = InventoryMerger.MergeRegistryAndAppx(registryApps, appxPackages);
+
             List<ConfigurationDriftCheck> driftChecks;
             try
             {
@@ -197,17 +224,24 @@ namespace WinScanner
             WindowsOsSnapshot? osSnapshot = auditor.TryGetOperatingSystemSnapshot();
             DateTime? lastBootUtc = osSnapshot?.LastBootUtc;
             (List<InstalledHotfix> installedHotfixes, string? hotfixWmiError) = auditor.EnumerateInstalledHotfixes();
+            (List<RunningProcess> processes, _) = auditor.EnumerateRunningProcesses();
+            (List<WindowsService> services, _) = auditor.EnumerateServices();
+            (List<ScheduledTaskRow> tasks, _) = auditor.EnumerateScheduledTasks();
+            OsPatchPosture patchPosture = OsPatchAnalyzer.Analyze(osSnapshot?.BuildNumber, installedHotfixes);
+            List<UnsupportedSoftwareItem> unsupported = EolCatalog.FindUnsupported(foundApps);
 
             if (opts.Verbose)
             {
                 Console.WriteLine($"[i] Loaded {threats.Count} known threats");
-                Console.WriteLine($"[i] Discovered {foundApps.Count} installed applications");
+                Console.WriteLine($"[i] Discovered {foundApps.Count} installed applications (registry + AppX)");
+                Console.WriteLine($"[i] Processes: {processes.Count}, services: {services.Count}, tasks: {tasks.Count}");
                 Console.WriteLine($"[i] Ran {driftChecks.Count} configuration drift checks");
                 Console.WriteLine($"[i] Enumerated {installedHotfixes.Count} installed hotfixes (WMI)");
+                Console.WriteLine($"[i] Missing baseline hotfixes: {patchPosture.MissingHotfixCount}");
                 if (!string.IsNullOrEmpty(hotfixWmiError))
                     Console.Error.WriteLine($"[!] Hotfix WMI note: {hotfixWmiError}");
             }
-            var findings = BuildFindings(foundApps, threats);
+            var findings = BuildFindings(foundApps, threats, installedHotfixes, scanStart);
             if (!opts.Quiet)
             {
                 Console.WriteLine();
@@ -225,33 +259,72 @@ namespace WinScanner
             DateTime scanEnd = DateTime.UtcNow;
             if (!string.IsNullOrEmpty(opts.OutputPath))
             {
-                WriteJsonReport(opts.OutputPath!, scanStart, scanEnd, lastBootUtc, osSnapshot, installedHotfixes, hotfixWmiError, foundApps, threats, findings, driftChecks, opts);
+                ReportBuilder.WriteJsonReport(opts.OutputPath!, new ScanReportContext
+                {
+                    ScanStart = scanStart,
+                    ScanEnd = scanEnd,
+                    LastBootUtc = lastBootUtc,
+                    OsSnapshot = osSnapshot,
+                    InstalledHotfixes = installedHotfixes,
+                    HotfixWmiError = hotfixWmiError,
+                    InstalledApps = foundApps,
+                    Threats = threats,
+                    Findings = findings,
+                    DriftChecks = driftChecks,
+                    RunningProcesses = processes,
+                    Services = services,
+                    AppxPackages = appxPackages,
+                    ScheduledTasks = tasks,
+                    PatchPosture = patchPosture,
+                    UnsupportedSoftware = unsupported,
+                    Options = opts,
+                });
                 if (!opts.Quiet)
                     Console.WriteLine($"[+] JSON report written: {opts.OutputPath}");
             }
             return 0;
         }
 
-        private static List<Finding> BuildFindings(List<InstalledApp> foundApps, List<Threat> threats)
+        private static List<Finding> BuildFindings(
+            List<InstalledApp> foundApps,
+            List<Threat> threats,
+            List<InstalledHotfix> installedHotfixes,
+            DateTime scanStartUtc)
         {
             var findings = new List<Finding>();
             var now = DateTime.UtcNow;
+            var installedKb = new HashSet<string>(
+                installedHotfixes.Select(h => h.HotFixId ?? "").Where(id => !string.IsNullOrEmpty(id)),
+                StringComparer.OrdinalIgnoreCase);
+
             foreach (var app in foundApps)
             {
                 if (string.IsNullOrEmpty(app.Name))
                     continue;
                 foreach (var threat in threats)
                 {
-                    if (string.IsNullOrEmpty(threat.Name))
+                    if (!ThreatMatcher.MatchesProduct(app, threat))
                         continue;
-                    if (app.Name.IndexOf(threat.Name, StringComparison.OrdinalIgnoreCase) < 0)
+
+                    VersionCompareResult versionResult = VersionCompare.Evaluate(app.Version, threat.MaxVulnerableVersion);
+                    if (!versionResult.EmitFinding)
                         continue;
+
+                    DateTime? weaknessDate = ParseOptionalThreatDate(threat.WeaknessDiscoveredDate);
                     var (riskScore, riskBreakdown) = RiskScoring.Compute(
                         threat.CvssScore,
                         threat.Severity,
                         threat.KnownExploited,
                         threat.CisaKev,
-                        threat.PublicExploitAvailable);
+                        threat.PublicExploitAvailable,
+                        weaknessDate,
+                        scanStartUtc);
+
+                    List<string> missingKb = ThreatMatcher.ComputeMissingKbIds(threat, installedKb);
+                    int confidence = ThreatMatcher.BoostConfidence(versionResult.ConfidenceScore, missingKb, app.ExecutablePath);
+
+                    string detectionMethod = BuildDetectionMethod(app, versionResult.Status, missingKb.Count > 0);
+
                     findings.Add(new Finding
                     {
                         Vendor = app.Publisher,
@@ -260,18 +333,22 @@ namespace WinScanner
                         VulnerableVersion = string.IsNullOrEmpty(threat.MaxVulnerableVersion)
                             ? null
                             : $"<= {threat.MaxVulnerableVersion}",
-                        LatestAvailableVersion = null,
+                        LatestAvailableVersion = threat.LatestAvailableVersion,
                         CveId = threat.CVE,
-                        WeaknessDiscoveredDate = ParseOptionalThreatDate(threat.WeaknessDiscoveredDate),
+                        WeaknessDiscoveredDate = weaknessDate,
                         CvssScore = threat.CvssScore,
                         CvssRating = threat.Severity,
                         KnownExploited = threat.KnownExploited,
                         PublicExploitAvailable = threat.PublicExploitAvailable,
                         PatchAvailable = threat.PatchAvailable,
+                        ExploitMaturity = threat.ExploitMaturity ?? InferExploitMaturity(threat),
+                        RansomwareCampaignKnown = threat.RansomwareCampaignKnown,
                         RemediationAction = threat.Remediation,
-                        DetectionMethod = "Registry_Uninstall_NameSubstring",
-                        ConfidenceScore = 50,
-                        EvidenceCollected = BuildEvidence(app, threat),
+                        DetectionMethod = detectionMethod,
+                        ConfidenceScore = confidence,
+                        VersionCompareStatus = versionResult.Status,
+                        MissingKbIds = missingKb.Count > 0 ? missingKb : null,
+                        EvidenceCollected = BuildEvidence(app, threat, missingKb),
                         ScanTimestampUtc = now,
                         RiskScore = riskScore,
                         RiskScoreBreakdown = riskBreakdown,
@@ -281,17 +358,37 @@ namespace WinScanner
             }
             return findings;
         }
-        private static string BuildEvidence(InstalledApp app, Threat threat)
+
+        private static string InferExploitMaturity(Threat threat)
+        {
+            if (threat.KnownExploited || threat.CisaKev) return "HIGH";
+            if (threat.PublicExploitAvailable) return "FUNCTIONAL";
+            return "UNPROVEN";
+        }
+
+        private static string BuildDetectionMethod(InstalledApp app, string versionStatus, bool kbGap)
+        {
+            string src = app.Source ?? "Registry";
+            string ver = versionStatus == VersionCompare.NoThreatBound ? "NameMatch" : "NameAndVersion";
+            return kbGap ? $"{src}_{ver}_KbGap" : $"{src}_{ver}";
+        }
+
+        private static string BuildEvidence(InstalledApp app, Threat threat, List<string> missingKb)
         {
             var parts = new List<string>
             {
+                $"source='{app.Source}'",
                 $"registryPath='{app.RegistryPath}'",
                 $"displayName='{app.Name}'",
                 $"displayVersion='{app.Version}'",
             };
             if (!string.IsNullOrEmpty(app.Publisher)) parts.Add($"publisher='{app.Publisher}'");
             if (!string.IsNullOrEmpty(app.InstallLocation)) parts.Add($"installLocation='{app.InstallLocation}'");
+            if (!string.IsNullOrEmpty(app.ExecutablePath)) parts.Add($"executablePath='{app.ExecutablePath}'");
+            if (!string.IsNullOrWhiteSpace(threat.Cpe23Uri)) parts.Add($"cpe23Uri='{threat.Cpe23Uri}'");
             parts.Add($"matchedThreatName='{threat.Name}'");
+            if (missingKb.Count > 0)
+                parts.Add($"missingKbIds=[{string.Join(",", missingKb)}]");
             return string.Join("; ", parts);
         }
         private static DateTime? ParseOptionalThreatDate(string? value)
@@ -303,96 +400,6 @@ namespace WinScanner
             if (DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime any))
                 return DateTime.SpecifyKind(any, DateTimeKind.Utc);
             return null;
-        }
-        private static void WriteJsonReport(
-            string path,
-            DateTime scanStart,
-            DateTime scanEnd,
-            DateTime? lastBootUtc,
-            WindowsOsSnapshot? osSnapshot,
-            List<InstalledHotfix> installedHotfixes,
-            string? hotfixWmiError,
-            List<InstalledApp> foundApps,
-            List<Threat> threats,
-            List<Finding> findings,
-            List<ConfigurationDriftCheck> driftChecks,
-            CliOptions opts)
-        {
-            long? uptimeSeconds = lastBootUtc.HasValue
-                ? (long)Math.Max(0, (scanEnd - lastBootUtc.Value).TotalSeconds)
-                : null;
-
-            int productsWithFindings = findings
-                .Select(f => f.Product)
-                .Where(p => !string.IsNullOrWhiteSpace(p))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Count();
-            var report = new
-            {
-                schemaVersion = Program.SchemaVersion,
-                scanner = new
-                {
-                    name = "WinScanner",
-                    version = Program.Version,
-                },
-                metadata = new
-                {
-                    host = Environment.MachineName,
-                    user = Environment.UserName,
-                    osPlatform = Environment.OSVersion.Platform.ToString(),
-                    osVersion = Environment.OSVersion.VersionString,
-                    is64BitOs = Environment.Is64BitOperatingSystem,
-                    osCaption = osSnapshot?.Caption,
-                    osBuildNumber = osSnapshot?.BuildNumber,
-                    osVersionWmi = osSnapshot?.Version,
-                    osArchitecture = osSnapshot?.OsArchitecture,
-                    lastBootTimeUtc = lastBootUtc?.ToString("o"),
-                    uptimeSecondsAtScanEnd = uptimeSeconds,
-                    scanStartUtc = scanStart.ToString("o"),
-                    scanEndUtc = scanEnd.ToString("o"),
-                    durationMs = (long)(scanEnd - scanStart).TotalMilliseconds,
-                    threatsLoaded = threats.Count,
-                    installedAppsDiscovered = foundApps.Count,
-                    findingsCount = findings.Count,
-                    configurationDriftCount = driftChecks.Count,
-                    installedHotfixesCount = installedHotfixes.Count,
-                    wmiHotfixesError = hotfixWmiError,
-                    inventoryNote = "inventory.installedApps lists every enumerated application for asset inventory; findings only include software matched to the local threat database.",
-                    inventorySummary = new
-                    {
-                        totalInstalledApplications = foundApps.Count,
-                        distinctProductsWithFindings = productsWithFindings,
-                    },
-                    invocation = new
-                    {
-                        verbose = opts.Verbose,
-                        quiet = opts.Quiet,
-                        format = opts.Format,
-                        vulnsPath = opts.VulnsPath,
-                    },
-                },
-                inventory = new
-                {
-                    installedApps = foundApps,
-                },
-                installedHotfixes,
-                findings,
-                configurationDrift = driftChecks,
-            };
-            var jsonOpts = new JsonSerializerOptions
-            {
-                WriteIndented = true,
-                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-                DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
-            };
-
-            string json = JsonSerializer.Serialize(report, jsonOpts);
-
-            string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                Directory.CreateDirectory(dir);
-
-            File.WriteAllText(path, json);
         }
     }
 }

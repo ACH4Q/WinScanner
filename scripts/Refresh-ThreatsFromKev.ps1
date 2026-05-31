@@ -1,33 +1,3 @@
-<#
-.SYNOPSIS
-  Downloads the CISA Known Exploited Vulnerabilities (KEV) catalog and merges it into WinScanner vulns.json.
-
-.DESCRIPTION
-  Maps each KEV row to the WinScanner Threat shape (PascalCase) for System.Text.Json.
-  When -MergeWith points to an existing array file (default: WinScanner\vulns.json if it exists),
-  entries are keyed by CVE: existing rows are updated with KEV flags; new CVEs are appended.
-
-  The Name field uses KEV product (then vendorProject) for substring matching against
-  installed DisplayNames — many KEV products will not match Windows uninstall names; that is expected.
-
-.PARAMETER KevUri
-  Official JSON feed URL.
-
-.PARAMETER MergeWith
-  Path to existing threats JSON. Ignored when -KevOnly.
-
-.PARAMETER OutputPath
-  Output JSON path (default: WinScanner\vulns.json under repo root).
-
-.PARAMETER StagingDir
-  Raw download directory (default .kev-staging, listed in repo .gitignore).
-
-.PARAMETER MaxKevEntries
-  If greater than zero, only the first N KEV rows are imported (for quick tests).
-
-.PARAMETER KevOnly
-  Emit only KEV-derived threats (no merge with local file).
-#>
 [CmdletBinding()]
 param(
     [string] $KevUri = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json',

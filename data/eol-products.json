@@ -1,0 +1,18 @@
+[
+  {
+    "namePattern": "Windows 10",
+    "maxVersion": "10.0.19045",
+    "status": "EOL_APPROACHING",
+    "remediation": "Plan migration to a supported Windows 11 release per Microsoft lifecycle policy."
+  },
+  {
+    "namePattern": ".NET Framework 4.5",
+    "status": "UNSUPPORTED",
+    "remediation": "Upgrade to .NET Framework 4.8 or .NET 6+."
+  },
+  {
+    "namePattern": "Python 2.",
+    "status": "UNSUPPORTED",
+    "remediation": "Remove Python 2.x and migrate workloads to Python 3."
+  }
+]
