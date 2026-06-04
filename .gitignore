@@ -1,1 +1,22 @@
 .kev-staging/
+
+# Build output
+**/bin/
+**/obj/
+*.user
+*.suo
+*.pdb
+
+# IDE
+.vs/
+.vscode/
+*.swp
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local scan output
+report.json
+*.local.json

@@ -14,9 +14,9 @@ Choose **1** (internet: update CISA threats, then scan) or **2** (offline: local
 
 Windows: `winscanner.cmd -o report.json`
 
-Full steps: [`docs/QUICK-START.md`](docs/QUICK-START.md)
+More detail: [`docs/QUICK-START.md`](docs/QUICK-START.md)
 
-## One-command reference
+## Commands
 
 | Command | Purpose |
 |---------|---------|
@@ -30,40 +30,38 @@ Full steps: [`docs/QUICK-START.md`](docs/QUICK-START.md)
 
 ## Internet vs offline
 
-| Mode | Network during run | Threat data |
-|------|-------------------|-------------|
-| **With internet** (menu `1` or `--online`) | Yes — CISA KEV download | `vulns.json` updated automatically |
-| **Without internet** (menu `2`, `--offline`, or default in scripts) | No | Uses `vulns.json` beside the executable |
+| Mode | Network | Threat data |
+|------|---------|-------------|
+| **With internet** (menu `1` or `--online`) | Yes — CISA KEV download | `vulns.json` updated in-app |
+| **Without internet** (menu `2` or `--offline`) | No | Local `vulns.json` |
 
-The scan itself always reads the machine locally (registry, WMI). Only the optional threat update step uses the network.
+The scan reads the machine locally (registry, WMI). Only the optional threat update uses the network.
 
 ## Documentation
 
-| Audience | Document |
-|----------|----------|
-| **Start here** | [`docs/QUICK-START.md`](docs/QUICK-START.md) |
-| **Ashraf (review pack)** | [`docs/for-ashraf/README.md`](docs/for-ashraf/README.md) |
-| **Personal study guide** | [`docs/COMPLETE-GUIDE-FROM-DAY-ONE.md`](docs/COMPLETE-GUIDE-FROM-DAY-ONE.md) |
-| **Architecture** | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
-| **Modules** | [`docs/MODULES.md`](docs/MODULES.md) |
-| **Demo / QA** | [`docs/DEMO.md`](docs/DEMO.md) |
-| **Task Scheduler** | [`docs/SCHEDULED-SCANS.md`](docs/SCHEDULED-SCANS.md) |
-| **Project diaries** | [`reports/README.md`](reports/README.md) |
+| Document | Purpose |
+|----------|---------|
+| [`docs/README.md`](docs/README.md) | Documentation index |
+| [`docs/QUICK-START.md`](docs/QUICK-START.md) | Short run guide |
+| [`docs/01-PROJECT-UPDATE.md`](docs/01-PROJECT-UPDATE.md) | Project status |
+| [`docs/02-TECHNICAL-ARCHITECTURE.md`](docs/02-TECHNICAL-ARCHITECTURE.md) | Architecture |
+| [`docs/03-TECHNICAL-MODULES.md`](docs/03-TECHNICAL-MODULES.md) | Modules |
+| [`docs/04-OPERATIONS-AND-INTERNET.md`](docs/04-OPERATIONS-AND-INTERNET.md) | Operations |
+| [`docs/05-REQUIREMENTS-STATUS.md`](docs/05-REQUIREMENTS-STATUS.md) | Requirements alignment |
+| [`docs/DEMO-CHECKLIST.md`](docs/DEMO-CHECKLIST.md) | VM validation |
 
 ## Report output
 
-Schema **0.6** includes: `executiveSummary`, `inventory`, `findings`, `criticalFindings`, `installedHotfixes`, `osPatchPosture`, `unsupportedSoftware`, `detectionSources`, `configurationDrift`.
+Schema **0.6**: `executiveSummary`, `inventory`, `findings`, `criticalFindings`, `installedHotfixes`, `osPatchPosture`, `unsupportedSoftware`, `detectionSources`, `configurationDrift`.
 
-## Optional: advanced threat refresh (PowerShell)
+## Optional PowerShell scripts
 
-Built-in internet mode updates **CISA KEV** inside the app. For NVD/MSRC enrichment, run separately on a connected machine:
+Built-in internet mode covers CISA KEV. Optional extra enrichment:
 
 ```powershell
 .\scripts\Refresh-ThreatsFromNvd.ps1
 .\scripts\Refresh-ThreatsFromMsrc.ps1
 ```
-
-Legacy KEV-only script: `.\scripts\Refresh-ThreatsFromKev.ps1`
 
 ## Exit codes
 
@@ -75,6 +73,6 @@ Legacy KEV-only script: `.\scripts\Refresh-ThreatsFromKev.ps1`
 
 ## Requirements
 
-- **Build / dev:** .NET 8 SDK  
-- **Real scan:** Windows (registry + WMI)  
-- **Linux/macOS:** build and tests only; scan returns empty inventory  
+- **Build:** .NET 8 SDK  
+- **Real scan:** Windows  
+- **Linux/macOS:** build and tests only  
