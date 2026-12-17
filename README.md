@@ -14,8 +14,6 @@ Choose **1** (internet: update CISA threats, then scan) or **2** (offline: local
 
 Windows: `winscanner.cmd -o report.json`
 
-More detail: [`docs/QUICK-START.md`](docs/QUICK-START.md)
-
 ## Commands
 
 | Command | Purpose |
@@ -37,18 +35,13 @@ More detail: [`docs/QUICK-START.md`](docs/QUICK-START.md)
 
 The scan reads the machine locally (registry, WMI). Only the optional threat update uses the network.
 
-## Documentation
+## What’s included
 
-| Document | Purpose |
-|----------|---------|
-| [`docs/README.md`](docs/README.md) | Documentation index |
-| [`docs/QUICK-START.md`](docs/QUICK-START.md) | Short run guide |
-| [`docs/01-PROJECT-UPDATE.md`](docs/01-PROJECT-UPDATE.md) | Project status |
-| [`docs/02-TECHNICAL-ARCHITECTURE.md`](docs/02-TECHNICAL-ARCHITECTURE.md) | Architecture |
-| [`docs/03-TECHNICAL-MODULES.md`](docs/03-TECHNICAL-MODULES.md) | Modules |
-| [`docs/04-OPERATIONS-AND-INTERNET.md`](docs/04-OPERATIONS-AND-INTERNET.md) | Operations |
-| [`docs/05-REQUIREMENTS-STATUS.md`](docs/05-REQUIREMENTS-STATUS.md) | Requirements alignment |
-| [`docs/DEMO-CHECKLIST.md`](docs/DEMO-CHECKLIST.md) | VM validation |
+- Registry / WMI inventory and Windows hardening checks
+- Threat matching against local `vulns.json` (optional CISA KEV refresh)
+- Risk scoring and structured JSON reporting
+- Unit tests under `WinScanner.Tests`
+- Deploy helpers in `deploy/` and enrichment scripts in `scripts/`
 
 ## Report output
 
